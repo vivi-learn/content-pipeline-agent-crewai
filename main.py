@@ -1,49 +1,79 @@
 from crewai.flow.flow import Flow, listen, start, router, and_, or_
+from pydantic import BaseModel
 
-class MyFirstflow(Flow):
+class ContentPipelineState(BaseModel):
+    #Inputs
+    content_type: str = ""
+    topic: str = ""
     
-    # 먼저 최초 실행
+    # Internal State
+    max_length: int = 0
+    
+
+class ContentPipelineFlow(Flow[ContentPipelineState]):
     @start()
-    def first(self):
-        self.state["whatever"] = 1  # state를 통해 데이터 저장
-        print('Helo')
+    def init_content_pipeline(self):
+        if self.state.content_type not in ["tweet", "blog", "linkedin"]:
+            raise ValueError("Unsupported content type")
         
-    # first가 끝나면 second와 third가 병렬로 실행
-    @listen(first)
-    def second(self):
-        print(self.state["whatever"])   # state를 출력
-        print('World')
-    
-    @listen(first)
-    def third(self):
-        print('!!!')
-    
-    # second와 third가 끝나면 final 실행
-    # or을 쓰면 둘 중 하나만 끝나도 실행
-    @listen(and_(second, third))
-    def final(self):
-        self.state["whatever"] = 2  # state 변경
-        print(':)')
-    
-    # final이 끝나면 route 실행
-    # even이면 even 핸들러, odd이면 odd 핸들러 실행
-    @router(final)
-    def route(self):
-        if self.state["whatever"] == 2: # state 값에 따라 라우팅
-            return 'even'
-        else:
-            return 'odd'
-    
-    @listen('even')
-    def hadle_even(self):
-        print('even number')
-    
-    @listen('odd')
-    def handle_odd(self):
-        print('odd number')
+        if self.state.topic == "":
+            raise ValueError("Topic cannot be empty")
         
-flow = MyFirstflow()
-flow.kickoff()
+        if self.state.content_type == "tweet":
+            self.state.max_length = 150
+        elif self.state.content_type == "blog":
+            self.state.max_length = 800
+        elif self.state.content_type == "linkedin":
+            self.state.max_length = 500
+        
+    @listen(init_content_pipeline)
+    def conduct_research(self):
+        print("Reserching...")
+        return True
+        
+    @router(conduct_research)
+    def router(self):
+        content_type = self.state.content_type
+        
+        if content_type == "tweet":
+            return "make_tweet"
+        elif content_type == "blog":
+            return "make_blog"
+        elif content_type == "linkedin":
+            return "make_linkedin"
+    
+    @listen("make_blog")
+    def hadle_make_blog(self):
+        print("making blog...")
+        
+    @listen("make_tweet")
+    def hadle_make_tweet(self):
+        print("making tweet...")
+        
+    @listen("make_linkedin")
+    def hadle_make_linkedin(self):
+        print("making linkedin post...")
+        
+    @listen(hadle_make_blog)
+    def check_seo(self):
+        print("checking SEO...")
+    
+    @listen(or_(hadle_make_tweet, hadle_make_linkedin))
+    def check_virality(self):
+        print("checking Virality...")
+        
+    @listen(or_(check_seo, check_virality))
+    def finalize_content(self):
+        print("finalizing content...")
+        
+flow = ContentPipelineFlow()
 
-# flow를 plot으로 시각화
+# flow.kickoff(
+#     inputs = {
+#         "content_type": "tweet", 
+#         "topic": "AI Dog Training"
+#     }
+# )
+
+
 flow.plot()
