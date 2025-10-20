@@ -4,6 +4,8 @@ from crewai import Agent
 from pydantic import BaseModel
 from crewai import LLM
 from tools import search_tool
+from seo_crew import SeoCrew
+from virality_crew import ViralityCrew
 
 class BlogPost(BaseModel):
     title: str
@@ -29,15 +31,14 @@ class ContentPipelineState(BaseModel):
     topic: str = ""
     
     # Internal State
-    max_length: int = 0
     score:int = 0
     research:str = ""
     score:Score | None = None
     
     # Content
     blog_post: BlogPost | None = None
-    tweet:str = ""
-    linkedin_post:str =""
+    tweet:Tweet | None = None
+    linkedin_post:LinkedInPost | None = None
 
 class ContentPipelineFlow(Flow[ContentPipelineState]):
     @start()
@@ -47,13 +48,6 @@ class ContentPipelineFlow(Flow[ContentPipelineState]):
         
         if self.state.topic == "":
             raise ValueError("Topic cannot be empty")
-        
-        if self.state.content_type == "tweet":
-            self.state.max_length = 150
-        elif self.state.content_type == "blog":
-            self.state.max_length = 800
-        elif self.state.content_type == "linkedin":
-            self.state.max_length = 500
         
     @listen(init_content_pipeline)
     def conduct_research(self):
@@ -81,13 +75,90 @@ class ContentPipelineFlow(Flow[ContentPipelineState]):
     def hadle_make_tweet(self):
         # if tweet post has been made, show the old one to the ai and ask it to improve, else
         # just ask to create.
-        print("making tweet...")
+        tweet = self.state.tweet
+        
+        llm = LLM(model="openai/gpt-5-mini", response_format=Tweet)
+        
+        if tweet is None:
+            # make it
+            result = llm.call(
+                f"""
+            Make a tweet on the topic {self.state.topic} using the following research:
+
+            <research>
+            ================
+            {self.state.research}
+            ================
+            </research>
+            """
+            )
+        else:
+            result = llm.call(
+                f"""
+            You wrote this tweet that can go viral on the topic {self.state.topic}, but it does not have a good virality score because of {self.state.score.reason} 
+            
+            Improve it.
+
+            <blog tweet>
+            {self.state.tweet.model_dump_json()}
+            </blog tweet>
+
+            Use the following research.
+
+            <research>
+            ================
+            {self.state.research}
+            ================
+            </research>
+            """
+            )   
+        
+        self.state.tweet = Tweet.model_validate_json(result)
         
     @listen(or_("make_linkedin","remake_linkedin"))
     def hadle_make_linkedin(self):
         # if linkedin post has been made, show the old one to the ai and ask it to improve, else
         # just ask to create.
-        print("making linkedin post...")
+        
+        linkedin_post = self.state.linkedin_post
+        
+        llm = LLM(model="openai/gpt-5-mini", response_format=LinkedInPost)
+        
+        if linkedin_post is None:
+            # make it
+            result = llm.call(
+                f"""
+            Make a linkedin post on the topic {self.state.topic} using the following research:
+
+            <research>
+            ================
+            {self.state.research}
+            ================
+            </research>
+            """
+            )
+        else:
+            result = llm.call(
+                f"""
+            You wrote this linkedin post that can go viral on the topic {self.state.topic}, but it does not have a good virality score because of {self.state.score.reason} 
+            
+            Improve it.
+
+            <blog linkedin post>
+            {self.state.linkedin_post.model_dump_json()}
+            </blog linkedin post>
+
+            Use the following research.
+
+            <research>
+            ================
+            {self.state.research}
+            ================
+            </research>
+            """
+            )   
+        
+        self.state.linkedin_post = LinkedInPost.model_validate_json(result)
     
     @listen(or_("make_blog","remake_blog"))
     def hadle_make_blog(self):
@@ -99,7 +170,7 @@ class ContentPipelineFlow(Flow[ContentPipelineState]):
         
         if blog_post is None:
             # make it
-            self.state.blog_post = llm.call(
+            result = llm.call(
                 f"""
             Make a blog post on the topic {self.state.topic} using the following research:
 
@@ -111,7 +182,7 @@ class ContentPipelineFlow(Flow[ContentPipelineState]):
             """
             )
         else:
-            self.state.blog_post = llm.call(
+            result = llm.call(
                 f"""
             You wrote this blog post on {self.state.topic}, but it does not have a good SEO score because of {self.state.score.reason} 
             
@@ -130,20 +201,43 @@ class ContentPipelineFlow(Flow[ContentPipelineState]):
             </research>
             """
             )
-            
+        
+        self.state.blog_post = BlogPost.model_validate_json(result)
         
     @listen(hadle_make_blog)
     def check_seo(self):
-        print(self.state.blog_post)
-        print("===============")
-        print(self.state.research)
-        print("===============")
+        result = SeoCrew().crew().kickoff(
+            inputs={
+                "topic":self.state.topic,
+                "blog_post":self.state.blog_post.model_dump_json()
+            }
+        )
         
-        print("checking SEO...")
+        # 결과가 pydantic Score로 전달된다. 
+        # 마지막 task의 결과가 최종 결과이므로 result로 가져옴
+        self.state.score = result.pydantic
     
     @listen(or_(hadle_make_tweet, hadle_make_linkedin))
     def check_virality(self):
-        print("checking Virality...")
+        result = (
+            ViralityCrew()
+            .crew()
+            .kickoff(
+                inputs={
+                    "topic": self.state.topic,
+                    "content_type": self.state.content_type,
+                    "content": (
+                        self.state.tweet
+                        if self.state.contenty_type == "tweet"
+                        else self.state.linkedin_post
+                    ),
+                }
+            )
+        )
+        
+        # 결과가 pydantic Score로 전달된다. 
+        # 마지막 task의 결과가 최종 결과이므로 result로 가져옴
+        self.state.score = result.pydantic
         
     @router(or_(check_seo, check_virality))
     def score_router(self):
@@ -151,7 +245,7 @@ class ContentPipelineFlow(Flow[ContentPipelineState]):
         content_type = self.state.content_type
         score = self.state.score
 
-        if score >= 8:
+        if score.score >= 6:
             return "check_passed"
         else:
             if content_type == "blog":
@@ -161,10 +255,40 @@ class ContentPipelineFlow(Flow[ContentPipelineState]):
             else:
                 return "remake_tweet"
     
+    # @router(or_(hadle_make_tweet, hadle_make_linkedin, hadle_make_blog))
+    # def lenth_router(self):
+    #     if self.state.content_type == "tweet" and len(self.state.tweet.content) > 150:
+    #         return "remake_tweet"
+    #     elif self.state.content_type == "blog"and len(self.state.blog_post.model_dump_json()) > 800:
+    #         return "remake_blog"
+    #     elif self.state.content_type == "linkedin"and len(self.state.linkedin_post.content) > 500:
+    #         return "remake_linkedin"
     
     @listen("check_passed")
     def finalize_content(self):
-        print("finalizing content...")
+        """Finalize the content"""
+        print("🎉 Finalizing content...")
+
+        if self.state.content_type == "blog":
+            print(f"📝 Blog Post: {self.state.blog_post.title}")
+            print(f"🔍 SEO Score: {self.state.score.score}/100")
+        elif self.state.content_type == "tweet":
+            print(f"🐦 Tweet: {self.state.tweet}")
+            print(f"🚀 Virality Score: {self.state.score.score}/100")
+        elif self.state.content_type == "linkedin":
+            print(f"💼 LinkedIn: {self.state.linkedin_post.title}")
+            print(f"🚀 Virality Score: {self.state.score.score}/100")
+
+        print("✅ Content ready for publication!")
+        return (
+            self.state.linkedin_post
+            if self.state.content_type == "linkedin"
+            else (
+                self.state.tweet
+                if self.state.content_type == "tweet"
+                else self.state.blog_post
+            )
+        )
         
 flow = ContentPipelineFlow()
 
